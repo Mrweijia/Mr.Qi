@@ -623,20 +623,18 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
 
   /* ================= 1. URL 参数 ================= */
   var QS = new URLSearchParams(window.location.search);
-  var HOSTED = !!window.__IBM_HOSTED;
-  var HOSTED_PID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
-  var linkPid = (QS.get("pid") || "").trim();
   var CFG = {
-    pid: HOSTED && HOSTED_PID.test(linkPid) ? linkPid.toUpperCase() : linkPid,
-    session: HOSTED ? Number(QS.get("session")) : parseInt(QS.get("session") || "0", 10),
-    arm: HOSTED ? window.__IBM_ARM : (QS.get("arm") || window.__IBM_ARM || "ibm").toLowerCase(),
+    pid: (QS.get("pid") || "").trim(),
+    session: parseInt(QS.get("session") || "0", 10),
+    arm: (QS.get("arm") || (window.__IBM_ARM || "ibm")).toLowerCase(),
     keymap: (QS.get("keymap") || "").toUpperCase(),
     consent: QS.get("consent") !== "0",
     debug: QS.get("debug") === "1",
     collector: (QS.get("collector") || "").trim(),
     dp: (QS.get("dp") || "").trim(),
     save: (QS.get("save") || "").trim(),
-    hosted: HOSTED
+    invite: (QS.get("invite") || "").trim(),
+    hosted: !!window.__IBM_HOSTED
   };
 
   /* ================= 2. 工具函数 ================= */
@@ -783,13 +781,60 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
 
   /* ================= 3. 按键映射 ================= */
   // keymap A：J=是 / F=否；keymap B：J=否 / F=是（被试间反向平衡）
-  var KEYMAP = CFG.keymap === "A" || CFG.keymap === "B"
-    ? CFG.keymap
-    : (hashStr(CFG.pid || "x") % 2 === 0 ? "A" : "B");
-  var YES_KEY = KEYMAP === "A" ? "j" : "f";
-  var NO_KEY = KEYMAP === "A" ? "f" : "j";
+  var KEYMAP = "A";
+  var YES_KEY = "j";
+  var NO_KEY = "f";
+  function applyKeymap() {
+    KEYMAP = CFG.keymap === "A" || CFG.keymap === "B"
+      ? CFG.keymap
+      : (hashStr(CFG.pid || "x") % 2 === 0 ? "A" : "B");
+    YES_KEY = KEYMAP === "A" ? "j" : "f";
+    NO_KEY = KEYMAP === "A" ? "f" : "j";
+  }
+  applyKeymap();
+  // 托管模式（Cloudflare Worker）：
+  // 1) 有签名邀请链接（invite=）→ pid/session/arm 以邀请为准，防篡改；
+  // 2) 没有邀请（二级密码已撤掉）→ pid/session 从 URL 读，arm 由路径决定
+  //    （/experiment/ = 实验组，/control/ = 对照组）。
+  if (CFG.hosted && !CFG.invite) {
+    var upid = (QS.get("pid") || "").trim().toUpperCase();
+    var usess = parseInt(QS.get("session") || "0", 10);
+    if (upid) CFG.pid = upid;
+    if (usess >= 1 && usess <= 6) CFG.session = usess;
+    var pth = String(window.location.pathname || "");
+    if (pth.indexOf("/control") === 0) CFG.arm = "pc";
+    else if (pth.indexOf("/experiment") === 0) CFG.arm = "ibm";
+  }
+  if (CFG.hosted && CFG.invite) {
+    try {
+      var b64 = CFG.invite.split(".")[0].replace(/-/g, "+").replace(/_/g, "/");
+      while (b64.length % 4) b64 += "=";
+      var inv = JSON.parse(decodeURIComponent(escape(atob(b64))));
+      if (inv && inv.pid) CFG.pid = String(inv.pid).toUpperCase();
+      if (inv && inv.session) CFG.session = parseInt(inv.session, 10);
+      if (inv && (inv.arm === "ibm" || inv.arm === "pc")) CFG.arm = inv.arm;
+    } catch (e) { /* 解析失败就退回 URL 参数，服务端仍会校验 */ }
+  }
+
+  // 单链接模式（/  或 /run/）：组别由编号前缀决定 —— PC 开头＝对照组，其余＝实验组。
+  function isUnifiedEntry() {
+    var p = String(window.location.pathname || "");
+    return p === "/" || p === "/run/" || p === "/run" || p === "/index.html";
+  }
+  function applyArmRule() {
+    if (!isUnifiedEntry()) return;
+    var id = String(CFG.pid || "").toUpperCase();
+    if (!id) return;
+    CFG.arm = /^PC/.test(id) ? "pc" : "ibm";
+  }
+  applyArmRule();
+
   var IS_PC = CFG.arm === "pc";
   var MINW = IS_PC ? MIN_WRITING_CHARS_PC : MIN_WRITING_CHARS;
+  function refreshArmDependents() {
+    IS_PC = CFG.arm === "pc";
+    MINW = IS_PC ? MIN_WRITING_CHARS_PC : MIN_WRITING_CHARS;
+  }
 
   /* ================= 4. 预屏（设备检查 / 参数补录 / 知情同意 / 错误） ================= */
   var PRE = document.getElementById("prescreen");
@@ -801,13 +846,9 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
     PRE.innerHTML = '<div class="card"><h2>无法开始</h2><p>' + esc(msg) + "</p></div>";
   }
 
-  function hasSetupDetails() {
-    var validPid = CFG.hosted ? HOSTED_PID.test(CFG.pid) : !!CFG.pid;
-    return validPid && Number.isInteger(CFG.session) && CFG.session >= 1 && CFG.session <= 6;
-  }
-
   function needsSetup() {
-    return !hasSetupDetails() || (CFG.hosted && !window.__ibmSetupConfirmed);
+    if (CFG.hosted && !window.__ibmSetupConfirmed) return true;   // 托管模式：即使参数齐全也先确认一次
+    return !CFG.pid || !(CFG.session >= 1 && CFG.session <= 6);
   }
 
   function showSetup() {
@@ -816,37 +857,55 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
     var arms = '<option value="ibm"' + (CFG.arm === "ibm" ? " selected" : "") + ">实验组（IBM）</option>" +
       '<option value="pc"' + (CFG.arm === "pc" ? " selected" : "") + ">对照组（中性任务）</option>";
     var fixedArm = !!window.__IBM_ARM;   // 单文件版：组别由主试选定，被试不可选
-    var armLabel = CFG.arm === "pc" ? "对照组（中性任务）" : "实验组（阅读判断任务）";
-    var confirmHosted = CFG.hosted && hasSetupDetails();
-    var head = confirmHosted
-      ? '<div class="card setup"><h2>开始前确认</h2>' +
-        '<p>请确认下面的被试编号和轮次。</p>' +
+    var known = !!CFG.pid && CFG.session >= 1 && CFG.session <= 6;   // 链接里已经带齐参数
+
+    if (known) {
+      // 参数齐全：只做确认，不填表
+      PRE.innerHTML = '<div class="card setup"><h2>开始前确认</h2>' +
+        '<p>编号和轮次已经按链接固定，不需要填写。</p>' +
         '<div class="bigrow"><div class="bigitem"><span class="biglabel">被试编号</span><b class="bigvalue">' + esc(CFG.pid) + "</b></div>" +
         '<div class="bigitem"><span class="biglabel">本次是第几次训练</span><b class="bigvalue">第 ' + CFG.session + " 次</b></div></div>" +
-        '<p class="hint">如果你确认这就是你这次要做的轮次，点下面的按钮开始；如果轮次不对，请不要开始，联系主试重新要链接。</p>' +
-        '<div class="btnrow"><button class="jspsych-btn" id="su_go">确认，开始</button></div>'
-      : '<div class="card setup"><h2>开始前确认</h2>' +
-        '<p>请按主试发给你的编号填写，不要自己编。</p>' +
-        '<label>被试编号</label><input type="text" id="su_pid" value="' + esc(CFG.pid) + '" placeholder="例如 Q2026-017">' +
-        '<label>这是第几次训练</label><select id="su_session">' + opts + "</select>" +
-        (fixedArm ? "" : '<label>组别</label><select id="su_arm">' + arms + "</select>") +
-        '<div class="btnrow"><button class="jspsych-btn" id="su_go">开始</button></div>';
-    PRE.innerHTML = head +
-      '<p class="hint">提示：本任务需要<b>电脑键盘</b>，请在电脑上完成；手机/平板无法按键输入。</p></div>';
-    document.getElementById("su_go").addEventListener("click", function () {
-      if (confirmHosted) {
+        '<p class="hint">如果编号或轮次不对，请不要开始，联系主试重新要链接。</p>' +
+        '<div class="btnrow"><button class="jspsych-btn" id="su_go">确认，开始</button></div>' +
+        '<p class="hint">提示：本任务需要<b>电脑键盘</b>，请在电脑上完成。</p></div>';
+      document.getElementById("su_go").addEventListener("click", function () {
         window.__ibmSetupConfirmed = true;
         clearPre();
         if (CFG.consent && CFG.session === 1) showConsent(startExperiment);
         else startExperiment();
-        return;
-      }
-      var pid = document.getElementById("su_pid").value.trim();
-      var s = document.getElementById("su_session").value;
-      var arm = fixedArm ? window.__IBM_ARM : document.getElementById("su_arm").value;
+      });
+      return;
+    }
+
+    // 参数不全（例如主试只发了一条通用链接）：让被试填编号、选轮次
+    PRE.innerHTML = '<div class="card setup"><h2>开始前确认</h2>' +
+      (QS.get("session") && CFG.session >= 1 && CFG.session <= 6
+        ? '<p>请输入主试发给你的<b>被试编号</b>。这次是<b>第 ' + CFG.session + " 次训练</b>，轮次已按链接固定。</p>"
+        : '<p>请输入主试发给你的<b>被试编号</b>，并选择这是<b>第几次训练</b>。</p>') +
+      '<label>被试编号</label><input type="text" id="su_pid" value="' + esc(CFG.pid) + '" placeholder="例如 Q2026-017">' +
+      (QS.get("session") && CFG.session >= 1 && CFG.session <= 6
+        ? '<div class="bigrow"><div class="bigitem"><span class="biglabel">本次是第几次训练</span><b class="bigvalue">第 ' + CFG.session + " 次</b></div></div>" +
+          '<p class="hint">轮次已经按链接固定，不需要选择。</p>'
+        : '<label>这是第几次训练</label><select id="su_session">' + opts + "</select>") +
+      (fixedArm || CFG.hosted ? "" : '<label>组别</label><select id="su_arm">' + arms + "</select>") +
+      '<div class="btnrow"><button class="jspsych-btn" id="su_go">开始</button></div>' +
+      '<p class="hint">提示：本任务需要<b>电脑键盘</b>，请在电脑上完成；手机/平板无法按键输入。</p></div>';
+    document.getElementById("su_go").addEventListener("click", function () {
+      var pid = document.getElementById("su_pid").value.trim().toUpperCase();
+      var selEl = document.getElementById("su_session");
+      var s = selEl ? parseInt(selEl.value, 10) : CFG.session;
+      var arm = fixedArm ? window.__IBM_ARM : (CFG.hosted ? CFG.arm : document.getElementById("su_arm").value);
       if (!pid) { alert("请填写被试编号"); return; }
-      if (CFG.hosted && !HOSTED_PID.test(pid)) {
-        alert("被试编号请使用 1 至 48 位英文字母、数字、短横线或下划线，并以字母或数字开头。");
+      if (!(s >= 1 && s <= 6)) { alert("请选择第几次训练"); return; }
+      if (CFG.hosted) {
+        CFG.pid = pid; CFG.session = s; CFG.arm = arm;
+        applyArmRule();          // 单链接模式：PC 前缀 → 对照组
+        applyKeymap();           // 键位按最终编号重新分
+        refreshArmDependents();
+        window.__ibmSetupConfirmed = true;
+        clearPre();
+        if (CFG.consent && CFG.session === 1) showConsent(startExperiment);
+        else startExperiment();
         return;
       }
       var u = new URL(window.location.href);
@@ -1330,6 +1389,7 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
 
     if (CFG.hosted) {
       // 托管模式：提交到 Cloudflare Worker 的 /api/submissions
+      // 契约：{ invite, submission(uuid v4), rows[] }，rows 每行必须带 arm/pid/session 且与邀请一致
       postState = "正在提交到服务器（请勿关闭本页面）……";
       var mkUuid = function () {
         if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
@@ -1351,7 +1411,7 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
         fetch("/api/submissions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ submission: submission, rows: hostedRows })
+          body: JSON.stringify(CFG.invite ? { invite: CFG.invite, submission: submission, rows: hostedRows } : { submission: submission, rows: hostedRows })
         }).then(function (r) {
           return r.json().catch(function () { return {}; }).then(function (j) {
             if (r.ok) {
