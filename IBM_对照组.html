@@ -623,18 +623,20 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
 
   /* ================= 1. URL 参数 ================= */
   var QS = new URLSearchParams(window.location.search);
+  var HOSTED = !!window.__IBM_HOSTED;
+  var HOSTED_PID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
+  var linkPid = (QS.get("pid") || "").trim();
   var CFG = {
-    pid: (QS.get("pid") || "").trim(),
-    session: parseInt(QS.get("session") || "0", 10),
-    arm: (QS.get("arm") || (window.__IBM_ARM || "ibm")).toLowerCase(),
+    pid: HOSTED && HOSTED_PID.test(linkPid) ? linkPid.toUpperCase() : linkPid,
+    session: HOSTED ? Number(QS.get("session")) : parseInt(QS.get("session") || "0", 10),
+    arm: HOSTED ? window.__IBM_ARM : (QS.get("arm") || window.__IBM_ARM || "ibm").toLowerCase(),
     keymap: (QS.get("keymap") || "").toUpperCase(),
     consent: QS.get("consent") !== "0",
     debug: QS.get("debug") === "1",
     collector: (QS.get("collector") || "").trim(),
     dp: (QS.get("dp") || "").trim(),
     save: (QS.get("save") || "").trim(),
-    invite: (QS.get("invite") || "").trim(),
-    hosted: !!window.__IBM_HOSTED
+    hosted: HOSTED
   };
 
   /* ================= 2. 工具函数 ================= */
@@ -786,19 +788,6 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
     : (hashStr(CFG.pid || "x") % 2 === 0 ? "A" : "B");
   var YES_KEY = KEYMAP === "A" ? "j" : "f";
   var NO_KEY = KEYMAP === "A" ? "f" : "j";
-  // 托管模式（Cloudflare Worker）：pid/session/arm 全部来自签名邀请链接，
-  // 不从 URL 的 pid/arm 参数读，防止被试改链接串组别或改编号。
-  if (CFG.hosted && CFG.invite) {
-    try {
-      var b64 = CFG.invite.split(".")[0].replace(/-/g, "+").replace(/_/g, "/");
-      while (b64.length % 4) b64 += "=";
-      var inv = JSON.parse(decodeURIComponent(escape(atob(b64))));
-      if (inv && inv.pid) CFG.pid = String(inv.pid).toUpperCase();
-      if (inv && inv.session) CFG.session = parseInt(inv.session, 10);
-      if (inv && (inv.arm === "ibm" || inv.arm === "pc")) CFG.arm = inv.arm;
-    } catch (e) { /* 解析失败就退回 URL 参数，服务端仍会校验 */ }
-  }
-
   var IS_PC = CFG.arm === "pc";
   var MINW = IS_PC ? MIN_WRITING_CHARS_PC : MIN_WRITING_CHARS;
 
@@ -812,9 +801,13 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
     PRE.innerHTML = '<div class="card"><h2>无法开始</h2><p>' + esc(msg) + "</p></div>";
   }
 
+  function hasSetupDetails() {
+    var validPid = CFG.hosted ? HOSTED_PID.test(CFG.pid) : !!CFG.pid;
+    return validPid && Number.isInteger(CFG.session) && CFG.session >= 1 && CFG.session <= 6;
+  }
+
   function needsSetup() {
-    if (CFG.hosted && !window.__ibmSetupConfirmed) return true;   // 托管模式：即使参数齐全也先确认一次
-    return !CFG.pid || !(CFG.session >= 1 && CFG.session <= 6);
+    return !hasSetupDetails() || (CFG.hosted && !window.__ibmSetupConfirmed);
   }
 
   function showSetup() {
@@ -824,9 +817,10 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
       '<option value="pc"' + (CFG.arm === "pc" ? " selected" : "") + ">对照组（中性任务）</option>";
     var fixedArm = !!window.__IBM_ARM;   // 单文件版：组别由主试选定，被试不可选
     var armLabel = CFG.arm === "pc" ? "对照组（中性任务）" : "实验组（阅读判断任务）";
-    var head = CFG.hosted
+    var confirmHosted = CFG.hosted && hasSetupDetails();
+    var head = confirmHosted
       ? '<div class="card setup"><h2>开始前确认</h2>' +
-        '<p>这个链接是主试发给你的专属链接，编号和轮次已经固定，不需要填写。</p>' +
+        '<p>请确认下面的被试编号和轮次。</p>' +
         '<div class="bigrow"><div class="bigitem"><span class="biglabel">被试编号</span><b class="bigvalue">' + esc(CFG.pid) + "</b></div>" +
         '<div class="bigitem"><span class="biglabel">本次是第几次训练</span><b class="bigvalue">第 ' + CFG.session + " 次</b></div></div>" +
         '<p class="hint">如果你确认这就是你这次要做的轮次，点下面的按钮开始；如果轮次不对，请不要开始，联系主试重新要链接。</p>' +
@@ -840,7 +834,7 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
     PRE.innerHTML = head +
       '<p class="hint">提示：本任务需要<b>电脑键盘</b>，请在电脑上完成；手机/平板无法按键输入。</p></div>';
     document.getElementById("su_go").addEventListener("click", function () {
-      if (CFG.hosted) {
+      if (confirmHosted) {
         window.__ibmSetupConfirmed = true;
         clearPre();
         if (CFG.consent && CFG.session === 1) showConsent(startExperiment);
@@ -851,6 +845,10 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
       var s = document.getElementById("su_session").value;
       var arm = fixedArm ? window.__IBM_ARM : document.getElementById("su_arm").value;
       if (!pid) { alert("请填写被试编号"); return; }
+      if (CFG.hosted && !HOSTED_PID.test(pid)) {
+        alert("被试编号请使用 1 至 48 位英文字母、数字、短横线或下划线，并以字母或数字开头。");
+        return;
+      }
       var u = new URL(window.location.href);
       u.searchParams.set("pid", pid);
       u.searchParams.set("session", s);
@@ -1330,9 +1328,8 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
     var done = function () { };
     var isLocal = CFG.save === "local";
 
-    if (CFG.hosted && CFG.invite) {
+    if (CFG.hosted) {
       // 托管模式：提交到 Cloudflare Worker 的 /api/submissions
-      // 契约：{ invite, submission(uuid v4), rows[] }，rows 每行必须带 arm/pid/session 且与邀请一致
       postState = "正在提交到服务器（请勿关闭本页面）……";
       var mkUuid = function () {
         if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
@@ -1354,7 +1351,7 @@ var jsPsychSurveyText=function(e){"use strict";function t(e,t){for(var r=0;r<t.l
         fetch("/api/submissions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ invite: CFG.invite, submission: submission, rows: hostedRows })
+          body: JSON.stringify({ submission: submission, rows: hostedRows })
         }).then(function (r) {
           return r.json().catch(function () { return {}; }).then(function (j) {
             if (r.ok) {

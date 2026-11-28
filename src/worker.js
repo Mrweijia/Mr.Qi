@@ -1,7 +1,7 @@
-import { readInvitation } from './access.js';
 import { encodeCsv } from './csv.js';
 
 const base = 'ibm-results/';
+const participantPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
 const runPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const defaultHeaders = {
   'Cache-Control': 'no-store',
@@ -50,16 +50,23 @@ async function collect(request, env) {
   }
   if (body === undefined) return error('本次数据超过上传大小限制。', 413);
   if (!body || typeof body !== 'object') return error('缺少答题结果。', 400);
-  const { invite, submission, rows } = body;
-  const issued = await readInvitation(invite, env.IBM_INVITE_SECRET);
-  if (!issued) return error('实验链接无效或已过期，请联系主试。', 403);
-  const { arm, session, pid } = issued;
+  const { submission, rows } = body;
   if (typeof submission !== 'string' || !runPattern.test(submission)) return error('提交编号无效。', 400);
-  if (!Array.isArray(rows) || !rows.length || rows.length > 3500 || !rows.every(row =>
+  if (!Array.isArray(rows) || !rows.length || rows.length > 3500) return error('答题记录格式有误。', 400);
+
+  const first = rows[0];
+  if (!first || typeof first.pid !== 'string' || !participantPattern.test(first.pid) ||
+      (first.arm !== 'ibm' && first.arm !== 'pc') || !/^[1-6]$/.test(String(first.session))) {
+    return error('请检查被试编号、组别和训练轮次。', 400);
+  }
+  const { arm } = first;
+  const session = String(first.session);
+  const pid = first.pid.toUpperCase();
+  if (!rows.every(row =>
     row && typeof row === 'object' && !Array.isArray(row) && Object.keys(row).length <= 100 &&
     row.arm === arm && typeof row.pid === 'string' && row.pid.toUpperCase() === pid &&
     String(row.session) === session
-  )) return error('答题结果与实验链接不一致，或记录格式有误。', 400);
+  )) return error('同一份答题记录的编号、组别和轮次应一致。', 400);
 
   const columns = new Set(rows.flatMap(Object.keys));
   if (columns.size > 100) return error('本次答题记录字段过多。', 400);
@@ -73,21 +80,13 @@ async function collect(request, env) {
 }
 
 async function serve(request, env, url) {
-  const { pathname, searchParams } = url;
+  const { pathname } = url;
   const match = /^\/(experiment|control)(?:\/|\/index\.html)?$/.exec(pathname);
   if (!match) {
     if (pathname === '/') return new Response('请打开主试发给你的实验链接。', {
       headers: { ...defaultHeaders, 'Content-Type': 'text/plain; charset=utf-8' },
     });
     return error('页面不存在。', 404);
-  }
-  const invitation = await readInvitation(searchParams.get('invite'), env.IBM_INVITE_SECRET);
-  const arm = match[1] === 'experiment' ? 'ibm' : 'pc';
-  if (!invitation || invitation.arm !== arm ||
-      invitation.pid !== searchParams.get('pid') || invitation.session !== searchParams.get('session')) {
-    return new Response('实验链接无效或已过期，请联系主试获取完整链接。', {
-      status: 403, headers: { ...defaultHeaders, 'Content-Type': 'text/plain; charset=utf-8' },
-    });
   }
   if (pathname !== '/' + match[1] + '/') {
     url.pathname = '/' + match[1] + '/';
@@ -105,7 +104,7 @@ export default {
     try {
       if (url.pathname === '/api/submissions') {
         if (request.method !== 'POST') return json({ error: '此接口只接受提交请求。' }, 405, { Allow: 'POST' });
-        if (!env.RESULTS || !env.IBM_INVITE_SECRET) return error('收集服务尚未配置，请下载本地备份。', 503);
+        if (!env.RESULTS) return error('收集服务尚未配置，请下载本地备份。', 503);
         return await collect(request, env);
       }
       return await serve(request, env, url);
