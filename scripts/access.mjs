@@ -1,14 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { groupPattern, issueInvitation, participantPattern, roundPattern, tokenHash } from '../src/access.js';
+import { groupPattern, issueInvitation, participantPattern, roundPattern } from '../src/access.js';
 
 const [action, ...args] = process.argv.slice(2);
 try {
   if (action === 'invite-secret') {
     console.log(randomBytes(32).toString('hex'));
-  } else if (action === 'export-token') {
-    const token = 'ibm_export_' + randomBytes(32).toString('hex');
-    console.log('下载令牌  ' + token);
-    console.log('配置哈希  ' + await tokenHash(token));
   } else if (action === 'invite') {
     const [site, inputPid, arm, session, days = '30'] = args;
     const base = new URL(site);
@@ -22,7 +18,7 @@ try {
     url.search = new URLSearchParams({ pid, session, invite: invitation }).toString();
     console.log(url.href);
   } else {
-    throw new Error('用法  node scripts/access.mjs <invite-secret|export-token|invite>');
+    throw new Error('用法  node scripts/access.mjs <invite-secret|invite>');
   }
 } catch (error) {
   console.error(error.message);

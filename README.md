@@ -6,7 +6,7 @@
 
 参与者通过专属链接打开实验。结束时，网页将答题记录提交给 Worker，Worker 把每次提交存成一份 CSV。上传失败时，结束页能重新上传或下载本地备份。每次完成有独立提交编号，同一次上传的重试不会产生第二份记录。
 
-主试访问 `/admin/`，用单独发给自己的下载令牌登录。可以按组别、训练轮次和被试编号筛选，下载单份 CSV 或当前页 ZIP。
+主试在自己的电脑上用 R2 的 S3 兼容凭据下载结果。实验页面的题库、说明和样式在仓库根目录的两份 `IBM_*.html` 里，可以由主试继续编辑。推送到 `main` 后，Workers Builds 会重新部署。
 
 ## Cloudflare 首次配置
 
@@ -14,10 +14,9 @@
 
 1. 在 Cloudflare 控制台开通 R2，创建私有存储桶 `mr-qi-results`。Worker 的 `RESULTS` binding 已在 `wrangler.jsonc` 声明。
 2. 在本机运行 `node scripts/access.mjs invite-secret`，把输出存入密码管理器，并在 Worker 的运行时 secrets 中设置 `IBM_INVITE_SECRET`。
-3. 给每位下载者单独运行一次 `node scripts/access.mjs export-token`。通过私密渠道交付下载令牌，把每枚令牌对应的**哈希**加入 Worker 运行时 secret `IBM_EXPORT_TOKEN_HASHES`，用逗号分隔。移除某枚哈希即可停用对应令牌。
-4. 重试 Git 构建，先用模拟被试试提交，再打开管理页验证下载。
+3. 给每位下载者签发限定到 `mr-qi-results` 的 R2 **Object Read only** 凭据。使用私密渠道向下载者交付 **Access Key ID** 和 **Secret Access Key**。下载者在自己的电脑上配置凭据。
 
-Worker 使用 R2 binding 访问存储。云端账户 API Token 和 S3 密钥应保存在个人凭据库，下载页接受本项目生成的下载令牌。
+Worker 使用 R2 binding 写入存储。实验结果和凭据留在 Git 仓库之外。
 
 ## 发实验链接
 
@@ -29,10 +28,11 @@ node scripts/access.mjs invite https://你的站点 Q2026-017 ibm 1 30
 
 ## 用 AI 或脚本下载
 
-把给该下载者签发的令牌临时载入 `IBM_EXPORT_TOKEN`，AI 就可以调用下载脚本。末尾的组别和轮次可省略，省略时下载全部。
+在下载者的电脑上，用 AWS CLI 交互配置独立 profile。按提示输入 R2 的 Access Key ID 和 Secret Access Key，区域填 `auto`。AI 可以使用已配置的 profile 来下载。
 
 ```powershell
-node scripts/download-results.mjs https://你的站点 "F:\实验结果" ibm 1
+aws configure --profile mrqi-r2
+aws s3 sync s3://mr-qi-results/ibm-results/ ./IBM-results --endpoint-url https://2ddc9f89fbafac3b2230a15d57abb81b.r2.cloudflarestorage.com --profile mrqi-r2
 ```
 
-如果你的朋友用 S3 客户端，也可以给他单独签发限定到 `mr-qi-results` 的 R2 **Object Read only** 凭据，用 R2 的 S3 端点直接下载 `ibm-results/` 下的 CSV。
+每次训练的 CSV 存在 `ibm-results/<组别>/s<轮次>/<被试编号>/<提交编号>.csv`。只下载某组或某一轮时，把对应子路径加到 `s3://` 后。R2 的 API Token 用于 Cloudflare API，AWS CLI 下载使用 S3 那一对凭据。
